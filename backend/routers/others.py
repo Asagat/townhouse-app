@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import statement_pdf as spdf
+from allocations import debt_snapshot
 from models import Account, User, UserRole
 from services import _service_name
 
@@ -74,16 +75,23 @@ def build_account_statement(db: Session, account_id: int) -> dict:
         {"a": account_id},
     ).fetchall()
 
+    # Долг по услугам — FIFO-распределение платежей по начислениям (тот же расчёт,
+    # что в квитанции): платёж гасит самые старые начисления, а не услугу по приоритету.
+    snapshot = debt_snapshot(db, account_id)
+    prior_debt_by_service = snapshot.debt_by_service()
+
     services = []
     accrued_total = 0.0
     paid_total = 0.0
+    debt_total = 0.0
     for row in svc_rows:
         svc_id = row[0]
         accrued = float(row[1] or 0.0)
-        paid = float(row[2] or 0.0)
-        debt = max(0.0, accrued - paid)
+        debt = float(prior_debt_by_service.get(svc_id, 0.0))
+        paid = max(0.0, accrued - debt)
         accrued_total += accrued
         paid_total += paid
+        debt_total += debt
         services.append(
             {
                 "services_type_id": svc_id,
@@ -103,9 +111,8 @@ def build_account_statement(db: Session, account_id: int) -> dict:
     ).scalar()
     available = float(available or 0.0)
 
-    debt_total = max(0.0, accrued_total - paid_total)
-    overpayment = max(0.0, available - paid_total)
-    balance = _current_account_balance(db, account_id)
+    overpayment = snapshot.advance
+    balance = round(debt_total - overpayment, 2)
 
     apartment = account.apartment
     owner = apartment.owner if apartment else None

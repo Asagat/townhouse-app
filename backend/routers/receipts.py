@@ -10,11 +10,12 @@ import calendar
 import io
 import os
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from database import get_db
+from allocations import debt_snapshot
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from reportlab.lib import colors
@@ -37,9 +38,9 @@ from sqlalchemy.orm import Session, joinedload
 import receipt_config as rc
 from auth import get_current_user
 from permissions import require_write_access
-from models import Account, AccrualsRegister, ReceiptDocument, ReceiptItem, ServiceType, User
+from models import Account, AccrualsRegister, ReceiptDocument, ReceiptItem, User
 from serializers import SERIALIZERS, receipt_document_serializer
-from services import FUND_SERVICE_FALLBACK, _service_name, audit_document_create, audit_document_update
+from services import _service_name, audit_document_create, audit_document_update
 from routers.others import _ensure_can_view_account
 
 
@@ -47,50 +48,6 @@ router = APIRouter(prefix="/api")
 
 
 # --- ЭНДПОИНТЫ ДЛЯ КВИТАНЦИЙ ---
-
-
-def _fund_service_id(db) -> int | None:
-    """ID услуги «Фонд развития» (сюда «садится» общий долг/переплата счёта в квитанции).
-
-    Определяется динамически по имени из справочника, а не по жёсткому ID
-    (раньше был захардкожен 7, что ломало генерацию, если «Фонд развития» имеет другой id).
-    """
-    svc = db.query(ServiceType).filter(ServiceType.services_type == FUND_SERVICE_FALLBACK).first()
-    return svc.id if svc else None
-
-def _account_balance(db: Session, account_id: int, as_of: date | None = None) -> float:
-    """Баланс лицевого счёта по регистру взаиморасчётов (по услугам).
-
-    > 0 — долг жителя, < 0 — переплата (аванс).
-
-    `as_of` — дата среза (включительно). Срез делается по ДАТЕ ПЕРВИЧНОГО ДОКУМЕНТА,
-    а не по моменту попадания записи в регистр (`operation_date`): начисление — по
-    `accruals_register.accrual_date`, приход/расход — по `transactions.transaction_date`,
-    списание — по `writeoff_documents.writeoff_date`. Так движения, внесённые задним
-    числом, учитываются по своей документной дате.
-
-    Для квитанции за период передаётся последний день месяца: в «К оплате» попадают
-    движения самого месяца, но не последующих — перегенерация квитанции не «плывёт»
-    от новых приходов/начислений. `as_of=None` — баланс на «сейчас» (без фильтра).
-    """
-    sql = (
-        "SELECT COALESCE(SUM(ar.income - ar.expense),0) FROM accounts_register ar "
-        "LEFT JOIN accruals_register acc ON acc.id = ar.accrual_id "
-        "LEFT JOIN transactions t ON t.id = ar.transaction_id "
-        "LEFT JOIN writeoff_documents wo ON wo.id = ar.writeoff_id "
-        "WHERE ar.account_id = :a AND ar.services_type_id IS NOT NULL"
-    )
-    params: dict[str, Any] = {"a": account_id}
-    if as_of is not None:
-        # Fallback на operation_date — чтобы строка регистра без первичного документа
-        # не выпадала из суммы (NULL <= :asof не проходит фильтр).
-        sql += (
-            " AND COALESCE(acc.accrual_date, t.transaction_date::date, "
-            "wo.writeoff_date, ar.operation_date::date) <= :asof"
-        )
-        params["asof"] = as_of
-    value = db.execute(text(sql), params).scalar()
-    return float(value or 0.0)
 
 
 def generate_receipt_document(
@@ -159,45 +116,53 @@ def generate_receipt_document(
         db.add(item)
         created_items.append(item)
 
-    # Долг/переплата считаются от баланса счёта НА КОНЕЦ ПЕРИОДА квитанции
-    # (начисления и приходы самого месяца учтены, последующих — нет).
-    # «К оплате» = этот баланс; «Долг» — задолженность за прошлые периоды
-    # (без начислений этого месяца); «Переплата» — внесённое сверх долга (или аванс).
-    # Сумма строк квитанции сходится с «К оплате».
-    balance = _account_balance(db, account.id, as_of=end)
-    payable = balance if balance > 0 else max(0.0, total_amount + balance)
-    debt = max(0.0, balance - total_amount)
-    overpayment = total_amount + debt - payable
-
-    # Долг/переплату садим на строку «Фонд развития» (id услуги из справочника).
-    # Ищем среди уже созданных строк фонда из начислений; если таковой нет — создаём отдельную.
-    fund_service_id = _fund_service_id(db)
-    fund_row = next(
-        (x for x in created_items if x.services_type_id == fund_service_id),
-        None,
+    # Долг за прошлые периоды раскладывается ПО УСЛУГАМ (FIFO: платежи гасят самые
+    # старые начисления, а не услугу с приоритетом). Начисления текущего периода в
+    # «Долг» не входят — они показаны в «Сумме». Переплата (свободные деньги сверх
+    # всех начислений) отдельной строкой, к услугам не относится.
+    snapshot = debt_snapshot(
+        db,
+        account.id,
+        charge_before=start,
+        payment_before=end + timedelta(days=1),
     )
-    if fund_row is None:
-        fund_row = ReceiptItem(
-            receipt_id=receipt.id,
-            services_type_id=fund_service_id,
-            service_name=FUND_SERVICE_FALLBACK,
-            reading_prev=None,
-            reading_curr=None,
-            quantity=1,
-            tariff=0.0,
-            amount=0.0,
-            debt=0.0,
-            overpayment=0.0,
-            payable=0.0,
-        )
-        db.add(fund_row)
-    # «Садим» общий баланс (долг ИЛИ переплата) на строку фонда: payable = amount + долг - переплата
-    fund_row.debt = debt
-    fund_row.overpayment = overpayment
-    fund_row.payable = float(fund_row.amount or 0.0) + debt - overpayment
+    prior_debt = snapshot.debt_by_service()
 
-    receipt.total_amount = total_amount
-    receipt.debt = debt
+    for item in created_items:
+        item.debt = prior_debt.get(item.services_type_id, 0.0)
+        item.overpayment = 0.0
+        item.payable = float(item.amount or 0.0) + float(item.debt or 0.0)
+
+    # Если по услуге есть долг, а в этом периоде начислений по ней нет — добавляем строку,
+    # чтобы долг был виден в квитанции (иначе он «потеряется»).
+    existing_service_ids = {it.services_type_id for it in created_items}
+    for svc_id, debt_value in prior_debt.items():
+        if svc_id in existing_service_ids or debt_value <= 0:
+            continue
+        created_items.append(
+            ReceiptItem(
+                receipt_id=receipt.id,
+                services_type_id=svc_id,
+                service_name=_service_name(db, svc_id),
+                reading_prev=None,
+                reading_curr=None,
+                quantity=0,
+                tariff=0.0,
+                amount=0.0,
+                debt=debt_value,
+                overpayment=0.0,
+                payable=debt_value,
+            )
+        )
+        db.add(created_items[-1])
+
+    debt_total = round(sum(float(it.debt or 0.0) for it in created_items), 2)
+    overpayment = snapshot.advance
+    # «К оплате» = начислено + долг − остаток на счёте (переплата).
+    payable = round(max(0.0, total_amount + debt_total - overpayment), 2)
+
+    receipt.total_amount = round(total_amount, 2)
+    receipt.debt = debt_total
     receipt.overpayment = overpayment
     receipt.payable_amount = payable
 
@@ -587,7 +552,10 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
     # Логотип (если файл доступен)
     logo_path = rc.LOGO_PATH
     if not os.path.isabs(logo_path):
-        logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), logo_path)
+        # LOGO_PATH задан относительно backend/ (см. receipt_config), а этот модуль
+        # лежит в backend/routers — поднимаемся на уровень выше.
+        backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        logo_path = os.path.join(backend_dir, logo_path)
     has_logo = os.path.exists(logo_path)
     logo_w = rc.LOGO_WIDTH
     # Пропорции: если включена высота не задана — берём из реального файла
@@ -649,10 +617,10 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
     data = [
         [
             rc.COL_Услуга, rc.COL_Показания, rc.COL_Показания, rc.COL_Колво,
-            rc.COL_Тариф, rc.COL_Сумма, rc.COL_Долг, rc.COL_Переплата, rc.COL_Коплате,
+            rc.COL_Тариф, rc.COL_Сумма, rc.COL_Долг, rc.COL_Коплате,
         ],
         [
-            "", rc.COL_Пред, rc.COL_Послед, "", "", "", "", "", "",
+            "", rc.COL_Пред, rc.COL_Послед, "", "", "", "", "",
         ],
     ]
     for it in sorted(receipt.items, key=lambda x: (x.services_type_id is None, x.id)):
@@ -664,29 +632,27 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
             _fmt_amount2(it.tariff) if it.tariff is not None else "-",
             _fmt_amount2(it.amount),
             _fmt_amount2(it.debt) if it.debt else "0,00",
-            _fmt_amount2(it.overpayment) if it.overpayment else "0,00",
             _fmt_amount2(it.payable),
         ])
     data.append([
         Paragraph(rc.COL_Итого, svc_cell_style), "", "", "", "",
         _fmt_amount2(receipt.total_amount),
         _fmt_amount2(receipt.debt) if receipt.debt else "0,00",
-        _fmt_amount2(receipt.overpayment) if receipt.overpayment else "0,00",
         _fmt_amount2(receipt.payable_amount),
     ])
 
     # Ширины: числовые/служебные колонки — по содержимому, остаток листа — «Услуге»
     # (значения подогнаны так, чтобы суммы/долги не переносились).
     value_widths = {
-        "prev": 30, "curr": 30, "qty": 40, "tariff": 52,
-        "amount": 60, "debt": 46, "overpay": 50, "payable": 56,
+        "prev": 34, "curr": 34, "qty": 40, "tariff": 52,
+        "amount": 60, "debt": 50, "payable": 60,
     }
     usable = A4[0] - rc.PAGE_LEFT_MARGIN - rc.PAGE_RIGHT_MARGIN
     fixed = sum(value_widths.values())
     svc_w = max(60, usable - fixed)
     col_widths = [svc_w, value_widths["prev"], value_widths["curr"],
                   value_widths["qty"], value_widths["tariff"], value_widths["amount"],
-                  value_widths["debt"], value_widths["overpay"], value_widths["payable"]]
+                  value_widths["debt"], value_widths["payable"]]
     table = Table(data, colWidths=col_widths, repeatRows=2)
     gray = colors.HexColor(rc.COLOR_TABLE_GRID)          # серые границы
     even = colors.HexColor(rc.COLOR_ROW_EVEN)            # чётная строка
@@ -721,7 +687,6 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
         ("SPAN", (5, 0), (5, 1)),
         ("SPAN", (6, 0), (6, 1)),
         ("SPAN", (7, 0), (7, 1)),
-        ("SPAN", (8, 0), (8, 1)),
         ("SPAN", (0, -1), (4, -1)),
         ("FONTNAME", (0, -1), (-1, -1), FONT_B),
         ("BACKGROUND", (0, -1), (-1, -1), total_bg),
@@ -735,7 +700,21 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
     )
     footer = [Paragraph(stamp, date_style)]
 
-    story = header + [Spacer(1, 2), table] + footer
+    balance_line = []
+    if float(receipt.overpayment or 0) > 0:
+        balance_style = ParagraphStyle(
+            "BalanceLine", parent=styles["Normal"], fontSize=rc.TABLE_SIZE + 2,
+            alignment=2, fontName=FONT_B, spaceBefore=6,
+            textColor=colors.HexColor(rc.COLOR_TEXT_TOTAL),
+        )
+        balance_line = [
+            Paragraph(
+                f"Остаток на лицевом счёте (переплата): {_fmt_amount2(receipt.overpayment)}",
+                balance_style,
+            )
+        ]
+
+    story = header + [Spacer(1, 2), table] + balance_line + footer
     buf = io.BytesIO()
     SimpleDocTemplate(
         buf, pagesize=A4,

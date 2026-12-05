@@ -958,3 +958,38 @@ class WriteoffItem(Base):
     document = relationship("WriteoffDocument", back_populates="items")
     account = relationship("Account")
     services_type = relationship("ServiceType")
+
+
+class PaymentAllocation(Base):
+    """Распределение платежа по конкретному начислению (открытой позиции).
+
+    Платёж (строка cash_register / transaction) закрывает начисления по правилу FIFO:
+    сначала самые старые. Одна строка = сколько конкретного платежа ушло на конкретное
+    начисление. Долг по услуге = начисление − распределения; переплата = нераспределённые
+    деньги. Это единый источник истины для долга по услугам (квитанции, ЛК, регистр).
+    """
+    __tablename__ = "payment_allocations"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False
+    )
+    charge_id = Column(
+        Integer, ForeignKey("accounts_register.id", ondelete="CASCADE"), nullable=False
+    )
+    transaction_id = Column(
+        Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False
+    )
+    amount = Column(Numeric(15, 2), nullable=False)
+    created_at = Column(TIMESTAMP, server_default=func.now())
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("charge_id", "transaction_id", name="uq_payment_allocations_charge_tx"),
+        Index("ix_payment_allocations_account", "account_id"),
+        Index("ix_payment_allocations_charge", "charge_id"),
+        Index("ix_payment_allocations_transaction", "transaction_id"),
+    )
+
+    account = relationship("Account")
+    charge = relationship("AccountsRegister")
+    transaction = relationship("Transaction")

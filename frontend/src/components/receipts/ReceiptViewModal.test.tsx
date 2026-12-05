@@ -181,7 +181,7 @@ describe("ReceiptViewModal", () => {
         expect(screen.getByText("1 525,00")).toBeTruthy();
         expect(screen.getByText("Долг")).toBeTruthy();
         expect(screen.getByText("300,00")).toBeTruthy();
-        expect(screen.getByText("Переплата")).toBeTruthy();
+        expect(screen.getByText("Остаток на л/с")).toBeTruthy();
         expect(screen.getByText("К оплате")).toBeTruthy();
         expect(screen.getByText("1 225,00")).toBeTruthy();
 
@@ -341,5 +341,46 @@ describe("ReceiptViewModal", () => {
         });
         await waitFor(() => expect(createObjectURL).toHaveBeenCalled());
         expect(anchorClick).toHaveBeenCalled();
+    });
+
+    it("при смене квитанции не показывает данные предыдущей", async () => {
+        const DOC2 = {
+            ...DOC,
+            id: 43,
+            apartment_number: 7,
+            owner_name: "Петров Пётр Петрович",
+            total_amount: 999,
+            debt: 0,
+            overpayment: 0,
+            payable_amount: 999,
+        };
+        stubFetch((url) => {
+            if (url.endsWith("/receipt_documents/42/items")) {
+                return jsonOf({ document: DOC, items: ITEMS });
+            }
+            if (url.endsWith("/receipt_documents/43/items")) {
+                return jsonOf({ document: DOC2, items: [] });
+            }
+            return jsonOf({});
+        });
+
+        const view = render(
+            <Refine dataProvider={dataProvider}>
+                <ReceiptViewModal open receiptId={42} onClose={() => {}} />
+            </Refine>,
+        );
+        expect(await screen.findByText("Квитанция № 42")).toBeTruthy();
+        expect(screen.getByText(/Квартира № 13/u)).toBeTruthy();
+
+        view.rerender(
+            <Refine dataProvider={dataProvider}>
+                <ReceiptViewModal open receiptId={43} onClose={() => {}} />
+            </Refine>,
+        );
+
+        expect(await screen.findByText("Квитанция № 43")).toBeTruthy();
+        expect(screen.queryByText("Квитанция № 42")).toBeNull();
+        expect(screen.getByText(/Квартира № 7/u)).toBeTruthy();
+        expect(screen.queryByText(/Квартира № 13/u)).toBeNull();
     });
 });

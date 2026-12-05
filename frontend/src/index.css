@@ -123,3 +123,9 @@ a {
   color: #bfbfbf;
   -webkit-text-fill-color: #bfbfbf;
 }
+
+/* Текущая строка списка (клик/radio) — серая; отмеченные чекбоксом строки
+   сохраняют свой цвет (ant-table-row-selected), поэтому их исключаем. */
+.ant-table-tbody > tr.app-row-current:not(.ant-table-row-selected) > td {
+    background: #efefef;
+}

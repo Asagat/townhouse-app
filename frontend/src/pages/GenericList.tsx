@@ -1434,6 +1434,11 @@ export const GenericList = ({ resourceName }: GenericListProps) => {
                         rowKey="id"
                         dataSource={data}
                         columns={tableColumns}
+                        rowClassName={(record: any) =>
+                            selectedRowKey != null && record.id === selectedRowKey
+                                ? "app-row-current"
+                                : ""
+                        }
                         components={tableHeaderComponents}
                         loading={tableQuery.isLoading}
                         onChange={handleTableChange}
@@ -1449,8 +1454,14 @@ export const GenericList = ({ resourceName }: GenericListProps) => {
                                       ? {
                                             type: "checkbox",
                                             selectedRowKeys: checkedRowKeys,
-                                            onChange: (keys) =>
-                                                setCheckedRowKeys(keys as (string | number)[]),
+                                            onChange: (keys) => {
+                                                const list = keys as (string | number)[];
+                                                setCheckedRowKeys(list);
+                                                // Панель действий/«Просмотр» привязаны к
+                                                // selectedRowKey: последняя отмеченная строка
+                                                // становится текущей, иначе открывалась старая.
+                                                setSelectedRowKey(list.length ? list[list.length - 1] : null);
+                                            },
                                         }
                                       : {
                                             type: "radio",

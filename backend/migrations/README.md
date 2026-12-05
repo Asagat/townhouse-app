@@ -162,6 +162,44 @@ debts, invoice_items, debtors, payments, payment_allocations) намеренно
 нельзя завести открытую ставку и закрытый тариф-период одной услуги с одной датой начала
 и одной ценой (тест `test_open_tariff_twin_is_rejected`) — через UI такое больше не завести.
 
+## Квитанции: раскладка долга по услугам (`recalc_receipt_debt_by_service.py`)
+
+Пересчитывает **уже выпущенные** квитанции: «Долг» раскладывается по услугам
+(FIFO-распределение платежей по начислениям, `allocations.py`), «Переплата»
+убирается из строк услуг — она показывается отдельной строкой «Остаток на лицевом
+счёте» в PDF/просмотре.
+
+Итоги квитанции (`debt`, `overpayment`, `payable_amount`) **не меняются**: квитанция —
+выданный документ, скрипт исправляет только представление. Если FIFO-долг на момент
+пересчёта уже 0 (исторический снимок), долг раскладывается пропорционально
+начислениям прошлых периодов по услугам.
+
+```bash
+python migrations/recalc_receipt_debt_by_service.py             # dry-run
+python migrations/recalc_receipt_debt_by_service.py --apply     # применить
+python migrations/recalc_receipt_debt_by_service.py --apply --receipt-id 1837
+```
+
+Регистры не затрагиваются (квитанции не влияют на деньги), перепроводка не требуется.
+
+## Распределения платежей по начислениям (`build_payment_allocations.py`)
+
+Переводит регистр взаиморасчётов с распределения «по приоритету услуг» на **FIFO по
+начислениям**: платёж закрывает самые старые открытые позиции, распределения хранятся в
+`payment_allocations`, строки `accounts_register.expense` строятся из них.
+
+Сумма списаний и баланс счёта не меняются — меняется только разбивка по услугам.
+
+```bash
+python migrations/build_payment_allocations.py             # dry-run (сверка сумм)
+python migrations/build_payment_allocations.py --apply     # применить
+```
+
+После применения — контроль `check_register_integrity` по всем счетам. Скрипт
+идемпотентен; если сумма списаний по счёту изменилась бы, счёт пропускается (нужен
+`--force`). Квитанции после переноса согласуются скриптом
+`recalc_receipt_debt_by_service.py` (итоги квитанций не меняются).
+
 ## Демонстрационные данные (`seed_demo_data.py`)
 
 Наполняет **чистую** (демо-)БД правдоподобным вымышленным набором, чтобы показать
@@ -176,7 +214,7 @@ debts, invoice_items, debtors, payments, payment_allocations) намеренно
 (базовый замер + по одному на месяц: потребление = разность показаний) → документы
 начислений и строки `accruals_register` (`build_accrual_register_items`) → документы
 «Приход/Расход» и `cash_register` (событие `transaction_after_insert`) → пересборка
-`accounts_register` (`rebuild_accounts_register`, распределение по приоритету услуг) →
+`accounts_register` (`rebuild_accounts_register`, FIFO-распределение платежей по начислениям) →
 квитанции (`generate_receipt_document`) → контроль `check_register_integrity`.
 Прямой SQL для вставки данных не используется.
 

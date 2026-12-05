@@ -96,7 +96,6 @@ interface TableRow {
     tariff: string;
     amount: string;
     debt: string;
-    overpayment: string;
     payable: string;
     isTotal?: boolean;
 }
@@ -107,6 +106,7 @@ const PERIOD_TEXT = "#666666";
 const HEAD_TEXT = "#666666";
 const BRAND_TEXT = "#7ed98b";
 const STAMP_TEXT = "#666666";
+const TOTAL_TEXT = "#1f1f1f";
 
 export const ReceiptViewModal = ({
     open,
@@ -133,7 +133,7 @@ export const ReceiptViewModal = ({
         setError(null);
         setDoc(null);
         setItems([]);
-        authedFetch(`${apiUrl}/receipt_documents/${receiptId}/items`)
+        authedFetch(`${apiUrl}/receipt_documents/${receiptId}/items`, { cache: "no-store" })
             .then(async (resp) => {
                 if (!resp.ok) {
                     let detail = "Не удалось загрузить квитанцию";
@@ -176,7 +176,6 @@ export const ReceiptViewModal = ({
         tariff: it.tariff === null || it.tariff === undefined ? "-" : fmtAmount2(it.tariff),
         amount: fmtAmount2(it.amount),
         debt: it.debt ? fmtAmount2(it.debt) : "0,00",
-        overpayment: it.overpayment ? fmtAmount2(it.overpayment) : "0,00",
         payable: fmtAmount2(it.payable),
     }));
 
@@ -191,7 +190,6 @@ export const ReceiptViewModal = ({
             tariff: "",
             amount: fmtAmount2(doc.total_amount),
             debt: doc.debt ? fmtAmount2(doc.debt) : "0,00",
-            overpayment: doc.overpayment ? fmtAmount2(doc.overpayment) : "0,00",
             payable: fmtAmount2(doc.payable_amount),
         });
     }
@@ -219,7 +217,6 @@ export const ReceiptViewModal = ({
         { title: "Тариф", dataIndex: "tariff", key: "tariff", width: 80, align: "right" },
         { title: "Сумма", dataIndex: "amount", key: "amount", width: 96, align: "right" },
         { title: "Долг", dataIndex: "debt", key: "debt", width: 96, align: "right" },
-        { title: "Переплата", dataIndex: "overpayment", key: "overpayment", width: 100, align: "right" },
         { title: "К оплате", dataIndex: "payable", key: "payable", width: 96, align: "right" },
     ];
 
@@ -326,7 +323,7 @@ export const ReceiptViewModal = ({
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                             <div style={{ fontSize: 14, fontWeight: 700, color: TITLE_TEXT }}>Квитанция</div>
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                <img src="/FTH.png" alt="Логотип" style={{ height: 26, objectFit: "contain", display: "block" }} />
+                                <img src="/FTH.svg" alt="Логотип" style={{ height: 26, objectFit: "contain", display: "block" }} />
                                 <span style={{ fontSize: 14, fontWeight: 700, color: BRAND_TEXT }}>Family Townhouse</span>
                             </div>
                         </div>
@@ -346,7 +343,7 @@ export const ReceiptViewModal = ({
                             dataSource={rows}
                             rowClassName={rowClassName}
                             bordered
-                            scroll={{ x: 1000 }}
+                            scroll={{ x: 900 }}
                             components={{
                                 header: {
                                     cell: (props: any) => (
@@ -366,6 +363,20 @@ export const ReceiptViewModal = ({
                                 },
                             }}
                         />
+
+                        {Number(doc.overpayment || 0) > 0 && (
+                            <div
+                                style={{
+                                    textAlign: "right",
+                                    fontSize: 13,
+                                    fontWeight: 700,
+                                    color: TOTAL_TEXT,
+                                    marginTop: 8,
+                                }}
+                            >
+                                Остаток на лицевом счёте (переплата): {fmtAmount2(doc.overpayment)}
+                            </div>
+                        )}
 
                         <div style={{ textAlign: "right", fontSize: 9, color: STAMP_TEXT, marginTop: 18 }}>
                             {formatIssued(doc.issued_at)}
@@ -414,7 +425,7 @@ export const ReceiptViewModal = ({
                         <span style={{ fontWeight: 700, color: "#111" }}>{fmtAmount2(doc.debt)}</span>
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between", padding: "7px 0" }}>
-                        <span style={{ color: "#444" }}>Переплата</span>
+                        <span style={{ color: "#444" }}>Остаток на л/с</span>
                         <span style={{ fontWeight: 700, color: "#111" }}>{fmtAmount2(doc.overpayment)}</span>
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between", padding: "7px 0", borderTop: "1px solid #eaeaea", marginTop: 4 }}>

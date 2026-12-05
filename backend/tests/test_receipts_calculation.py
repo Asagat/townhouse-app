@@ -105,15 +105,21 @@ def test_receipt_payable_accounts_for_payment_in_the_same_month(db, account_fact
         # К оплате — долг на конец сентября (10000 − 4000); платёж месяца учтён.
         assert float(receipt.payable_amount) == 6000.0
         assert float(receipt.debt) == 0.0
-        # Уже внесённое в счёт месяца показано в «Переплате»: 10000 + 0 − 6000.
+        # Внесённое в счёт месяца — «остаток на л/с» (переплата), отдельно от услуг.
         assert float(receipt.overpayment) == 4000.0
 
-        # Сумма строк квитанции сходится с «К оплате».
+        # Долг по услугам — в строках квитанции (сейчас 0): сумма строк = начислено.
         rows_sum = db.execute(
             text("SELECT COALESCE(SUM(payable),0) FROM receipt_items WHERE receipt_id = :r"),
             {"r": receipt.id},
         ).scalar()
-        assert float(rows_sum) == 6000.0
+        assert float(rows_sum) == 10000.0
+
+        rows_debt = db.execute(
+            text("SELECT COALESCE(SUM(debt),0) FROM receipt_items WHERE receipt_id = :r"),
+            {"r": receipt.id},
+        ).scalar()
+        assert float(rows_debt) == 0.0
     finally:
         _drop_receipts(db, rec["account_id"])
 
@@ -167,5 +173,49 @@ def test_receipt_payable_ignores_movements_after_the_period(db, account_factory)
         assert float(receipt.payable_amount) == 10000.0
         assert float(receipt.debt) == 0.0
         assert float(receipt.overpayment) == 0.0
+    finally:
+        _drop_receipts(db, rec["account_id"])
+
+def test_receipt_debt_is_split_by_service_fifo(db, account_factory):
+    """Долг прошлых периодов раскладывается по услугам (FIFO), а не уходит в «Фонд».
+
+    Август: 1000 (услуга А) + 2000 (услуга Б). В сентябре платёж 500 — он гасит
+    самую старую строку (услугу А), остаток — долг по услугам. В квитанции за
+    сентябрь «Долг» стоит в строках услуг, переплаты нет.
+    """
+    rec = account_factory("rcptsvc")
+    svc_a, tariff_a = _svc_with_tariff(db, "__test_Квитанция4")
+    svc_b, tariff_b = _svc_with_tariff(db, "__test_Квитанция5")
+    try:
+        _accrual(db, rec["account_id"], svc_a.id, tariff_a.id, Decimal("1000"), 2026, 8)
+        _accrual(db, rec["account_id"], svc_b.id, tariff_b.id, Decimal("2000"), 2026, 8)
+        _payment(db, rec["account_id"], rec["cash_point_id"], Decimal("500"))
+        calculate_write_offs(db, [rec["account_id"]])
+        db.commit()
+
+        _accrual(db, rec["account_id"], svc_a.id, tariff_a.id, Decimal("100"), 2026, 9)
+        _accrual(db, rec["account_id"], svc_b.id, tariff_b.id, Decimal("200"), 2026, 9)
+
+        acc = db.get(Account, rec["account_id"])
+        receipt = generate_receipt_document(db, acc, 2026, 9)
+        db.commit()
+
+        assert receipt is not None
+        assert float(receipt.total_amount) == 300.0
+        assert float(receipt.debt) == 2500.0
+        assert float(receipt.overpayment) == 0.0
+        assert float(receipt.payable_amount) == 2800.0
+
+        detail = {
+            row[0]: (float(row[1]), float(row[2]))
+            for row in db.execute(
+                text("SELECT services_type_id, debt, payable FROM receipt_items "
+                     "WHERE receipt_id = :r"),
+                {"r": receipt.id},
+            ).fetchall()
+        }
+        # Платёж 500 погасил часть августа по услуге А.
+        assert detail[svc_a.id] == (500.0, 600.0)
+        assert detail[svc_b.id] == (2000.0, 2200.0)
     finally:
         _drop_receipts(db, rec["account_id"])
