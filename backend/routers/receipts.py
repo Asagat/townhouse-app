@@ -704,7 +704,7 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
     if float(receipt.overpayment or 0) > 0:
         balance_style = ParagraphStyle(
             "BalanceLine", parent=styles["Normal"], fontSize=rc.TABLE_SIZE + 2,
-            alignment=2, fontName=FONT_B, spaceBefore=6,
+            alignment=2, fontName=FONT_B, spaceBefore=0, spaceAfter=8,
             textColor=colors.HexColor(rc.COLOR_TEXT_TOTAL),
         )
         balance_line = [
@@ -714,7 +714,7 @@ def build_receipt_pdf(receipt: ReceiptDocument) -> bytes:
             )
         ]
 
-    story = header + [Spacer(1, 2), table] + balance_line + footer
+    story = header + balance_line + [Spacer(1, 2), table] + footer
     buf = io.BytesIO()
     SimpleDocTemplate(
         buf, pagesize=A4,

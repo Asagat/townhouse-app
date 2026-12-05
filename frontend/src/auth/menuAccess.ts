@@ -18,6 +18,7 @@ export const ROLE_OPTIONS_LABELS: Record<string, string> = {
 // Историческая карта видимости разделов меню по ролям (фолбэк).
 export const resourceRoles: Record<string, string[]> = {
     dashboard: ["admin", "operator", "cashier", "auditor"],
+    help: ["admin", "operator", "cashier", "controller", "auditor"],
     payments: ["admin", "operator", "cashier"],
     accrual_documents: ["admin", "operator"],
     meter_reading_documents: ["admin", "operator", "controller"],

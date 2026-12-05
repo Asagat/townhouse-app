@@ -178,6 +178,16 @@ export const categories: Category[] = [
             },
         ],
     },
+    {
+        title: "Справка",
+        items: [
+            {
+              key: "help",
+              label: "Справка",
+              icon: "fa-solid fa-circle-question",
+            },
+        ],
+    },
 ];
 
 export const allResources = categories.flatMap((c) => c.items);

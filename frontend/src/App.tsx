@@ -32,6 +32,7 @@ import { ExpenseReport } from "./pages/ExpenseReport";
 import { DebtorsReport } from "./pages/DebtorsReport";
 import { StatementReport } from "./pages/StatementReport";
 import { Dashboard } from "./pages/Dashboard";
+import { Help } from "./pages/Help";
 import { ReferenceDrillProvider } from "./components/common/ReferenceDrillProvider";
 import { authProvider } from "./auth/authProvider";
 import { apiUrl, http } from "./auth/http";
@@ -41,6 +42,7 @@ import { AUTH_EVENT, getIdentity } from "./auth/token";
 
 const resourceForRoute = (key: string) => {
     if (key === "dashboard") return <Dashboard />;
+    if (key === "help") return <Help />;
     if (key === "users") return <Users />;
     if (key === "prefixes") return <Settings />;
     if (key === "cabinet") return <ResidentCabinet />;

@@ -335,6 +335,20 @@ export const ReceiptViewModal = ({
                             Квартира № {doc.apartment_number ?? "—"} {doc.owner_name ?? ""}
                         </div>
 
+                        {Number(doc.overpayment || 0) > 0 && (
+                            <div
+                                style={{
+                                    textAlign: "right",
+                                    fontSize: 13,
+                                    fontWeight: 700,
+                                    color: TOTAL_TEXT,
+                                    marginBottom: 8,
+                                }}
+                            >
+                                Остаток на лицевом счёте (переплата): {fmtAmount2(doc.overpayment)}
+                            </div>
+                        )}
+
                         <Table<TableRow>
                             rowKey="key"
                             size="small"
@@ -363,20 +377,6 @@ export const ReceiptViewModal = ({
                                 },
                             }}
                         />
-
-                        {Number(doc.overpayment || 0) > 0 && (
-                            <div
-                                style={{
-                                    textAlign: "right",
-                                    fontSize: 13,
-                                    fontWeight: 700,
-                                    color: TOTAL_TEXT,
-                                    marginTop: 8,
-                                }}
-                            >
-                                Остаток на лицевом счёте (переплата): {fmtAmount2(doc.overpayment)}
-                            </div>
-                        )}
 
                         <div style={{ textAlign: "right", fontSize: 9, color: STAMP_TEXT, marginTop: 18 }}>
                             {formatIssued(doc.issued_at)}
